@@ -47,6 +47,20 @@ class DBManager:
             )
             ''')
 
+            # YENİ: KARGO TABLOSU
+            cursor.execute('''
+            CREATE TABLE IF NOT EXISTS cargos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                c_type TEXT NOT NULL,
+                description TEXT NOT NULL,
+                status TEXT DEFAULT 'Bekliyor',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            ''')
+
+
+
+
             cursor.execute('''
             CREATE TABLE IF NOT EXISTS global_models (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,21 +115,21 @@ class DBManager:
         except Exception as e:
             return False, str(e)
 
-    def insert_inventory(self, brand, model, v_type, box, qty, cost, expiry=None):
+    def insert_inventory(self, brand, model, v_type, box, qty, cost):
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute('''
-                    INSERT INTO inventory (brand, model_name, vehicle_type, box_condition, quantity, unit_cost, listing_expiry)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', (brand, model, v_type, box, qty, cost, expiry))
+                    INSERT INTO inventory (brand, model_name, vehicle_type, box_condition, quantity, unit_cost)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                ''', (brand, model, v_type, box, qty, cost))
                 
                 try:
                     cursor.execute("INSERT OR IGNORE INTO global_models (brand, model_name, vehicle_type) VALUES (?, ?, ?)", (brand, model, v_type))
                 except:
                     pass
                 conn.commit()
-                self.log_action("EKLEME", f"{qty} adet {brand} {model} stoğa eklendi. (Maliyet: ₺{cost})")
+                self.log_action("EKLEME", f"{qty} adet {brand} {model} stoğa eklendi. (Maliyet: ₺{cost:.2f})")
                 return True, "Başarılı"
         except Exception as e:
             return False, str(e)
@@ -268,7 +282,7 @@ class DBManager:
         except Exception as e:
             return False, str(e)
 
-    def get_dashboard_stats(self):
+    def get_dashboard_stats(self, period="all"):
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
@@ -277,7 +291,13 @@ class DBManager:
                 total_stock = inv_data[0] if inv_data[0] else 0
                 total_assets = inv_data[1] if inv_data[1] else 0.0
 
-                cursor.execute("SELECT SUM(net_income - (cost_at_sale * quantity_sold)) FROM sales")
+                query = "SELECT SUM(net_income - (cost_at_sale * quantity_sold)) FROM sales"
+                if period == "month":
+                    query += " WHERE strftime('%Y-%m', sale_date) = strftime('%Y-%m', 'now')"
+                elif period == "year":
+                    query += " WHERE strftime('%Y', sale_date) = strftime('%Y', 'now')"
+                
+                cursor.execute(query)
                 profit_data = cursor.fetchone()
                 realized_profit = profit_data[0] if profit_data[0] else 0.0
 
@@ -285,13 +305,99 @@ class DBManager:
         except Exception as e:
             return 0, 0.0, 0.0
 
-    def get_platform_stats(self):
+    def get_platform_stats(self, period="all"):
         try:
             with self.get_connection() as conn:
                 cursor = conn.cursor()
-                cursor.execute("SELECT platform, SUM(net_income), SUM(quantity_sold) FROM sales GROUP BY platform")
+                query = "SELECT platform, SUM(net_income) FROM sales"
+                if period == "month":
+                    query += " WHERE strftime('%Y-%m', sale_date) = strftime('%Y-%m', 'now')"
+                elif period == "year":
+                    query += " WHERE strftime('%Y', sale_date) = strftime('%Y', 'now')"
+                
+                query += " GROUP BY platform"
+                cursor.execute(query)
                 return cursor.fetchall()
         except:
+            return []
+
+    def get_platform_stats(self, period="all"):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                query = "SELECT platform, SUM(net_income) FROM sales"
+                if period == "month":
+                    query += " WHERE strftime('%Y-%m', sale_date) = strftime('%Y-%m', 'now')"
+                elif period == "year":
+                    query += " WHERE strftime('%Y', sale_date) = strftime('%Y', 'now')"
+                
+                query += " GROUP BY platform"
+                cursor.execute(query)
+                return cursor.fetchall()
+        except:
+            return []
+
+    def insert_cargo(self, c_type, description, status="Bekliyor"):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("INSERT INTO cargos (c_type, description, status) VALUES (?, ?, ?)", (c_type, description, status))
+                conn.commit()
+                self.log_action("KARGO EKLENDİ", f"{c_type.capitalize()} Kargo: {description} ({status})")
+                return True, "Kargo başarıyla eklendi."
+        except Exception as e:
+            return False, str(e)
+
+    def get_cargos(self, c_type):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT id, description, status FROM cargos WHERE c_type = ? ORDER BY id DESC", (c_type,))
+                return cursor.fetchall()
+        except:
+            return []
+
+    def update_cargo_status(self, cargo_id, new_status):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("UPDATE cargos SET status = ? WHERE id = ?", (new_status, cargo_id))
+                conn.commit()
+                return True, "Kargo durumu güncellendi."
+        except Exception as e:
+            return False, str(e)
+
+    def delete_cargo(self, cargo_id):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT description FROM cargos WHERE id = ?", (cargo_id,))
+                desc = cursor.fetchone()[0]
+                cursor.execute("DELETE FROM cargos WHERE id = ?", (cargo_id,))
+                conn.commit()
+                self.log_action("KARGO SİLİNDİ", f"Kargo kaydı silindi: {desc}")
+                return True, "Kargo kaydı silindi."
+        except Exception as e:
+            return False, str(e)    
+
+    def get_most_profitable_models(self, period="all", limit=5):
+        try:
+            with self.get_connection() as conn:
+                cursor = conn.cursor()
+                query = '''
+                    SELECT i.model_name, SUM(s.net_income - (s.cost_at_sale * s.quantity_sold)) as profit 
+                    FROM sales s 
+                    JOIN inventory i ON s.inventory_id = i.id
+                '''
+                if period == "month":
+                    query += " WHERE strftime('%Y-%m', s.sale_date) = strftime('%Y-%m', 'now')"
+                elif period == "year":
+                    query += " WHERE strftime('%Y', s.sale_date) = strftime('%Y', 'now')"
+                
+                query += " GROUP BY i.model_name ORDER BY profit DESC LIMIT ?"
+                cursor.execute(query, (limit,))
+                return cursor.fetchall()
+        except Exception as e:
             return []
 
 if __name__ == "__main__":
